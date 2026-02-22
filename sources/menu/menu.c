@@ -38,6 +38,9 @@ static EFI_FILE_PROTOCOL *Fp = NULL_PTR;
 static EFI_FILE_PROTOCOL *KernelFp = NULL_PTR;
 static EFI_HII_FONT_PROTOCOL *Hiifp = NULL_PTR;
 
+static UINT64 KernelPhysicalBaseAddress = 0;
+static UINT64 KernelAllocatedSize = 0; 
+
 static VOID SimpleTextInputProtocolInit(VOID);
 static VOID GraphicsOutputProtocolInit(VOID);
 static VOID FileExplorerInit(VOID);
@@ -48,7 +51,17 @@ static VOID SetGraphicsModeLoop(VOID);
 static VOID FileExplorerLoop(VOID);
 static VOID LoadKernel(VOID);
 
-static STATUS API AllocateMemory(OUT VOID **Buffer, IN CONST UINT64 Size);
+static STATUS API AllocateKernelMemory(OUT VOID **Buffer, IN CONST UINT64 Size);
+
+static VOID EmitMemoryDescriptor
+(
+    MEMORY_REGION_DESCRIPTOR *Descriptors,
+    UINT32 *CurrentIndex,
+    UINT64 PhysicalStart,
+    UINT64 PageCount,
+    MEMORY_TYPE Type,
+    UINT64 Attribute
+);
 
 static VOID StrcpyU16(CHAR16 *Source, CHAR16 *Destination)
 {
@@ -417,13 +430,54 @@ static VOID FileExplorerLoop(VOID)
     }
 }
 
+static MEMORY_TYPE ConvertType(EFI_MEMORY_TYPE FirmwareType)
+{
+    switch (FirmwareType)
+    {
+        case EfiReservedMemoryType:
+            return MemoryReserved;
+
+        case EfiLoaderCode:
+        case EfiLoaderData:
+        case EfiBootServicesCode:
+        case EfiBootServicesData:
+            return MemoryBootloader;
+
+        case EfiRuntimeServicesCode:
+        case EfiRuntimeServicesData:
+            return MemoryReserved;
+
+        case EfiConventionalMemory:
+            return MemoryUsable;
+
+        case EfiUnusableMemory:
+            return MemoryReserved;
+
+        case EfiACPIReclaimMemory:
+        case EfiACPIMemoryNVS:
+            return MemoryACPI;
+
+        case EfiMemoryMappedIO:
+        case EfiMemoryMappedIOPortSpace:
+            return MemoryMMIO;
+
+        case EfiPalCode:
+        case EfiPersistentMemory:
+        case EfiUnacceptedMemoryType:
+            return MemoryReserved;
+
+        default:
+            return MemoryReserved;
+    }
+}
+
 static VOID LoadKernel(VOID)
 {
     EFI_FILE_PROTOCOL *NewFp = NULL_PTR;
 
     KERNEL_ARGUMENTS *KernelArguments = NULL_PTR;
     BootServices->AllocatePool(EfiLoaderData, sizeof(*KernelArguments), (VOID **)&KernelArguments);
-    BootServices->AllocatePool(EfiLoaderCode, sizeof(*KernelArguments->SystemMemory), (VOID **)&KernelArguments->SystemMemory);
+    BootServices->AllocatePool(EfiLoaderData, sizeof(*KernelArguments->SystemMemory), (VOID **)&KernelArguments->SystemMemory);
     VideoAdapterInit(BootServices, &KernelArguments->VideoAdapter);
     if (E_OK != HiiLetterLoader(BootServices, &KernelArguments->CharatersBitmap))
     {
@@ -457,7 +511,7 @@ static VOID LoadKernel(VOID)
         LogString(u"Opened Kernel.bin\r\n");
     }
 
-    BootServices->AllocatePool(EfiLoaderCode, 16 * 1024 * 1024, &FileBuffer);
+    BootServices->AllocatePool(EfiLoaderData, 16 * 1024 * 1024, &FileBuffer);
     if (NULL_PTR != FileBuffer)
     {
         LogString(u"File Buffer Allocated\r\n");
@@ -467,70 +521,209 @@ static VOID LoadKernel(VOID)
     KernelFp->Read(KernelFp, &KernelSize, FileBuffer);
 
     VOID *KernelEntryBuffer = NULL_PTR;
-    ParseElf64(FileBuffer, &KernelEntryBuffer, AllocateMemory);
+    ParseElf64(FileBuffer, &KernelEntryBuffer, AllocateKernelMemory);
     KERNEL_ENTRY KernelEntry = (KERNEL_ENTRY)(KernelEntryBuffer);
+
+    LogHex(u"Kernel Base Address: ", KernelPhysicalBaseAddress);
+    LogString(u"\r\n");
+    LogHex(u"Kernel Size: ", KernelAllocatedSize);
+    LogString(u"\r\n");
+    LogHex(u"Kernel Entry Point: ", (UINT64)KernelEntry);
+    LogString(u"\r\n");
 
     UINTN MemoryMapSize = 0;
     EFI_MEMORY_DESCRIPTOR *MemoryMap = NULL_PTR;
     UINTN MapKey;
     UINTN DescriptorSize;
     UINT32 DescriptorVersion;
+    UINT32 CurrentMemoryDescriptorIndex = 0;
+
+    UINT64 FramebufferPhysicalAddress = Gop->Mode->FrameBufferBase;
+    UINT64 FramebufferSize = Gop->Mode->FrameBufferSize;
 
     BootServices->GetMemoryMap(&MemoryMapSize, MemoryMap, &MapKey, &DescriptorSize, &DescriptorVersion);
     MemoryMapSize += 2 * DescriptorSize;
     BootServices->AllocatePool(EfiLoaderData, MemoryMapSize, (void **)&MemoryMap);
+
+
+    /* Number of descriptors in memory map + kernel descriptor + frame buffer descriptor + 2 * 2 if the kernel descriptor splits a block */
+    UINT64 NumberOfDescriptors = MemoryMapSize / DescriptorSize * 2; 
+    BootServices->AllocatePool(EfiLoaderData, sizeof(*KernelArguments->SystemMemory->MemoryDescriptors) * NumberOfDescriptors, (VOID **)&KernelArguments->SystemMemory->MemoryDescriptors);
     BootServices->GetMemoryMap(&MemoryMapSize, MemoryMap, &MapKey, &DescriptorSize, &DescriptorVersion);
 
-    KernelArguments->SystemMemory->MemoryMapSize = MemoryMapSize;
-    KernelArguments->SystemMemory->MemoryMap = MemoryMap;
-    KernelArguments->SystemMemory->MapKey = MapKey;
-    KernelArguments->SystemMemory->DescriptorSize = DescriptorSize;
-    KernelArguments->SystemMemory->DescriptorVersion = DescriptorVersion;
+    /**
+     * !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+     *  Allocations are forbiden from this point forward 
+     * !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+     * */
 
-    for (EFI_MEMORY_DESCRIPTOR *MapEntry = MemoryMap; (UINT64)MapEntry < (UINT64)((UINT8 *)MemoryMap + MemoryMapSize); MapEntry = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)MapEntry + DescriptorSize))
+    UINT64 KernelStartAddress = KernelPhysicalBaseAddress;
+    UINT64 KernelEndAddress   = KernelStartAddress + KernelAllocatedSize;
+
+    UINT64 FramebufferStartAddress = FramebufferPhysicalAddress;
+    UINT64 FramebufferEndAddress = FramebufferStartAddress + ((FramebufferSize + 0xFFF) & ~0xFFF);
+
+    for (EFI_MEMORY_DESCRIPTOR *FirmwareDescriptor = MemoryMap; (UINT8*)FirmwareDescriptor < (UINT8*)MemoryMap + MemoryMapSize; FirmwareDescriptor = (EFI_MEMORY_DESCRIPTOR*)((UINT8*)FirmwareDescriptor + DescriptorSize))
     {
-        if (MapEntry->Type == EfiConventionalMemory)
+        UINT64 DescriptorStartAddress = FirmwareDescriptor->PhysicalStart;
+        UINT64 DescriptorEndAddress = DescriptorStartAddress + FirmwareDescriptor->NumberOfPages * 0x1000;
+
+        MEMORY_TYPE ConvertedType = ConvertType(FirmwareDescriptor->Type);
+        UINT64 DescriptorAttribute = FirmwareDescriptor->Attribute;
+        BOOLEAN KernelOverlaps = (KernelStartAddress < DescriptorEndAddress) && (KernelEndAddress > DescriptorStartAddress);
+        BOOLEAN FramebufferOverlaps = (FramebufferStartAddress < DescriptorEndAddress) && (FramebufferEndAddress > DescriptorStartAddress);
+
+        if (KernelOverlaps)
         {
-            LogHex(u"PS, VS, NoP, T, A: ", MapEntry->PhysicalStart);
-            LogHex(u" ", MapEntry->VirtualStart);
-            LogHex(u" ", MapEntry->NumberOfPages);
-            LogHex(u" ", MapEntry->Type);
-            LogHex(u" ", MapEntry->Attribute);
-            LogString(u"\r\n");
+            UINT64 PagesBeforeKernel = 0;
+            UINT64 PagesAfterKernel  = 0;
+
+            if (KernelStartAddress > DescriptorStartAddress)
+            {
+                PagesBeforeKernel = (KernelStartAddress - DescriptorStartAddress) / 0x1000;
+            }
+
+            if (KernelEndAddress < DescriptorEndAddress)
+            {
+                PagesAfterKernel = (DescriptorEndAddress - KernelEndAddress) / 0x1000;
+            }
+
+            EmitMemoryDescriptor(
+                KernelArguments->SystemMemory->MemoryDescriptors,
+                &CurrentMemoryDescriptorIndex,
+                DescriptorStartAddress,
+                PagesBeforeKernel,
+                ConvertedType,
+                DescriptorAttribute);
+
+            EmitMemoryDescriptor(
+                KernelArguments->SystemMemory->MemoryDescriptors,
+                &CurrentMemoryDescriptorIndex,
+                KernelStartAddress,
+                KernelSize / 0x1000,
+                MemoryKernelImage,
+                MEMORY_WB);
+
+            EmitMemoryDescriptor(
+                KernelArguments->SystemMemory->MemoryDescriptors,
+                &CurrentMemoryDescriptorIndex,
+                KernelEndAddress,
+                PagesAfterKernel,
+                ConvertedType,
+                DescriptorAttribute);
+        }
+        else
+        {
+            if (FramebufferOverlaps)
+            {
+                UINT64 PagesBeforeFramebuffer = 0;
+                UINT64 PagesAfterFramebuffer  = 0;
+
+                if (FramebufferStartAddress > DescriptorStartAddress)
+                {
+                    PagesBeforeFramebuffer = (FramebufferStartAddress - DescriptorStartAddress) / 0x1000;
+                }
+
+                if (FramebufferEndAddress < DescriptorEndAddress)
+                {
+                    PagesAfterFramebuffer = (DescriptorEndAddress - FramebufferEndAddress) / 0x1000;
+                }
+
+                EmitMemoryDescriptor(
+                    KernelArguments->SystemMemory->MemoryDescriptors,
+                    &CurrentMemoryDescriptorIndex,
+                    DescriptorStartAddress,
+                    PagesBeforeFramebuffer,
+                    ConvertedType,
+                    DescriptorAttribute);
+
+                EmitMemoryDescriptor(
+                    KernelArguments->SystemMemory->MemoryDescriptors,
+                    &CurrentMemoryDescriptorIndex,
+                    FramebufferStartAddress,
+                    (FramebufferEndAddress - FramebufferStartAddress) / 0x1000,
+                    MemoryFramebuffer,
+                    MEMORY_WC);
+
+                EmitMemoryDescriptor(
+                    KernelArguments->SystemMemory->MemoryDescriptors,
+                    &CurrentMemoryDescriptorIndex,
+                    FramebufferEndAddress,
+                    PagesAfterFramebuffer,
+                    ConvertedType,
+                    DescriptorAttribute);
+            }
+            else
+            {
+                EmitMemoryDescriptor(
+                    KernelArguments->SystemMemory->MemoryDescriptors,
+                    &CurrentMemoryDescriptorIndex,
+                    DescriptorStartAddress,
+                    FirmwareDescriptor->NumberOfPages,
+                    ConvertedType,
+                    DescriptorAttribute);
+            }
         }
     }
 
-    EFI_INPUT_KEY Key;
-    while (0 != Cin->ReadKey(Cin, &Key))
-        ;
+    KernelArguments->SystemMemory->NumberOfMemoryDescriptors = CurrentMemoryDescriptorIndex;
 
-    // LogString(u"Calling kernel entry\r\n");
-    // LogBuffer(Buffer, KernelSize);
-    BootServices->ExitBootServices(Handle, MapKey);
+    LogString(u"Jumping to Kernel, bye!!");
+    // EFI_STATUS Status = BootServices->ExitBootServices(Handle, MapKey);
     KernelEntry(KernelArguments);
 
     LogString(u"Massive fuck up");
-
-    while (0 != Cin->ReadKey(Cin, &Key))
-        ;
-
-    switch (Key.ScanCode)
-    {
-    case 0x04:
-    case 0x17:
-        return;
-
-    default:
-        break;
-    }
 }
 
-static STATUS API AllocateMemory(OUT VOID **Buffer, IN CONST UINT64 Size)
+static STATUS API AllocateKernelMemory(OUT VOID **Buffer, IN CONST UINT64 Size)
 {
-    if (EFI_SUCCESS != BootServices->AllocatePool(EfiLoaderData, Size, Buffer))
+    UINTN Pages = (Size + 0xFFF) / 0x1000;
+    EFI_PHYSICAL_ADDRESS Address = 0;
+
+    if (EFI_SUCCESS != BootServices->AllocatePages(
+            AllocateAnyPages,
+            EfiLoaderData,
+            Pages,
+            &Address))
     {
         return E_NOT_OK;
     }
 
+    *Buffer = (VOID*)Address;
+
+    KernelPhysicalBaseAddress = Address;
+    KernelAllocatedSize = Pages * 0x1000;   // IMPORTANT FIX
+
     return E_OK;
+}
+
+static VOID EmitMemoryDescriptor
+(
+    MEMORY_REGION_DESCRIPTOR *Descriptors,
+    UINT32 *CurrentIndex,
+    UINT64 PhysicalStart,
+    UINT64 PageCount,
+    MEMORY_TYPE Type,
+    UINT64 Attribute
+)
+{
+    if (PageCount == 0)
+        return;
+
+    Descriptors[*CurrentIndex].PhysicalStart = PhysicalStart;
+    Descriptors[*CurrentIndex].PageCount     = PageCount;
+    Descriptors[*CurrentIndex].Type          = Type;
+    Descriptors[*CurrentIndex].Attribute     = Attribute;
+
+    if (MemoryUsable == Descriptors[*CurrentIndex].Type)
+    {
+        LogHex(u"PS, VS, NoP, T, A: ", Descriptors[*CurrentIndex].PhysicalStart);
+        LogHex(u" ", Descriptors[*CurrentIndex].PageCount);
+        LogHex(u" ", Descriptors[*CurrentIndex].Type);
+        LogHex(u" ", Descriptors[*CurrentIndex].Attribute);
+        LogString(u"\r\n");
+    }
+
+
+    (*CurrentIndex)++;
 }
