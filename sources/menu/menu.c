@@ -80,6 +80,16 @@ static VOID (*MenuEntriesFunctions[])(VOID) = {
     LoadKernel,
 };
 
+UINT64 API PhysicalToVirtual(UINT64 PhysicalAddress)
+{
+    return PhysicalAddress;
+}
+
+UINT64 API VirtualToPhysical(UINT64 VirtualAddress)
+{
+    return VirtualAddress;
+}
+
 VOID MenuInit(EFI_SYSTEM_TABLE *SystemTable, EFI_HANDLE ImageHandle)
 {
     SystemTableG = SystemTable;
@@ -668,8 +678,7 @@ static VOID LoadKernel(VOID)
 
     KernelArguments->SystemMemory->NumberOfMemoryDescriptors = CurrentMemoryDescriptorIndex;
 
-    LogString(u"Jumping to Kernel, bye!!");
-    // EFI_STATUS Status = BootServices->ExitBootServices(Handle, MapKey);
+    EFI_STATUS Status = BootServices->ExitBootServices(Handle, MapKey);
     KernelEntry(KernelArguments);
 
     LogString(u"Massive fuck up");
@@ -714,16 +723,6 @@ static VOID EmitMemoryDescriptor
     Descriptors[*CurrentIndex].PageCount     = PageCount;
     Descriptors[*CurrentIndex].Type          = Type;
     Descriptors[*CurrentIndex].Attribute     = Attribute;
-
-    if (MemoryUsable == Descriptors[*CurrentIndex].Type)
-    {
-        LogHex(u"PS, VS, NoP, T, A: ", Descriptors[*CurrentIndex].PhysicalStart);
-        LogHex(u" ", Descriptors[*CurrentIndex].PageCount);
-        LogHex(u" ", Descriptors[*CurrentIndex].Type);
-        LogHex(u" ", Descriptors[*CurrentIndex].Attribute);
-        LogString(u"\r\n");
-    }
-
 
     (*CurrentIndex)++;
 }
