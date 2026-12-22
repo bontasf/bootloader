@@ -20,6 +20,7 @@ CC = x86_64-w64-mingw32-gcc
 CFLAGS = \
 	-std=c17 \
 	-MMD \
+	-MP \
 	-Wall \
 	-Wextra \
 	-Wpedantic \

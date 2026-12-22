@@ -21,6 +21,7 @@ CFLAGS = \
 	-target x86_64-unknown-windows \
 	-std=c17 \
 	-MMD \
+	-MP \
 	-Wall \
 	-Wextra \
 	-Wpedantic \
