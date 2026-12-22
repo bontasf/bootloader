@@ -629,7 +629,7 @@ static VOID LoadKernel(VOID)
                 KernelArguments->SystemMemory->MemoryDescriptors,
                 &CurrentMemoryDescriptorIndex,
                 KernelStartAddress,
-                KernelSize / 0x1000,
+                KernelAllocatedSize / 0x1000,
                 MemoryKernelImage,
                 MEMORY_WB);
 
