@@ -18,6 +18,10 @@
 .POSIX:
 .PHONY: build clean
 
+COMPILER ?= llvm
+
+include toolchain/$(COMPILER).mk
+
 INCLUDE_DIRS = -Isources/efi \
 			   -Isources/efi/defines \
 			   -Isources/video_adapter \
@@ -38,45 +42,32 @@ SOURCES = sources/main.c \
 		  sources/hii_loader/hii_loader.c \
 		  ../utils/utils.c \
 		  ../elf_parser/elf_parser.c
-OBJS = $(SOURCES:.c=.o)
-DEPENDENCIES = $(SOURCES:.c=.d)
+OUTPUT_DIRECTORY = out/$(COMPILER)
+
+OBJECTS = $(patsubst %.c,$(OUTPUT_DIRECTORY)/%.o,$(subst ../,shared/,$(SOURCES)))
+DEPENDENCIES = $(OBJECTS:.o=.d)
 
 BUILD_TARGET = BOOTX64.EFI
+LINK_TARGET = $(OUTPUT_DIRECTORY)/$(BUILD_TARGET)
 
-CC = clang \
-	 -target x86_64-unknown-windows
+build: $(LINK_TARGET)
+	mkdir -p build
+	cp $(LINK_TARGET) build/$(BUILD_TARGET)
 
-LDFLAGS = \
-	-target x86_64-unknown-windows \
-	-fuse-ld=lld-link \
-	-Wl,-subsystem:efi_application \
-	-Wl,-entry:EfiMain \
-	-nostdlib
+$(LINK_TARGET): $(OBJECTS)
+	$(LD) $(LDFLAGS) -o $@ $(OBJECTS)
 
+$(OBJECTS): toolchain/$(COMPILER).mk
 
-CFLAGS = \
-	-std=c17 \
-	-MMD \
-	-Wall \
-	-Wextra \
-	-Wpedantic \
-	-mno-red-zone \
-	-ffreestanding
-
-WRITE_ISO = ./build/write_gpt
-
-build: $(BUILD_TARGET)
-
-$(BUILD_TARGET): $(OBJS)
-	$(CC) $(LDFLAGS) -o $@ $(OBJS)
-	rm -rf build
-	mkdir build
-	mv $(BUILD_TARGET) build/$(BUILD_TARGET)
-
-%.o: %.c
+$(OUTPUT_DIRECTORY)/shared/%.o: ../%.c
+	mkdir -p $(@D)
 	$(CC) $(CFLAGS) $(INCLUDE_DIRS) -c $< -o $@
 
--include $(DEPENDS)
+$(OUTPUT_DIRECTORY)/%.o: %.c
+	mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(INCLUDE_DIRS) -c $< -o $@
+
+-include $(DEPENDENCIES)
 
 clean:
-	rm -rf build $(BUILD_TARGET) $(OBJS) $(DEPENDENCIES) DSKIMG.INF
+	rm -rf build out DSKIMG.INF
