@@ -19,15 +19,23 @@
 
 #include "efi_system_table.h"
 #include "log.h"
-#include "menu.h"
+#include "efi_status_defines.h"
+#include "kernel_loader.h"
 
 EFI_STATUS EFI_API EfiMain(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
 {
-    MenuInit(SystemTable, ImageHandle);
+    EFI_STATUS Status = KernelLoaderInit(SystemTable, ImageHandle);
 
+    if (EFI_SUCCESS == Status)
+    {
+        Status = KernelLoaderLoadKernel();
+    }
+
+    ASM("cli");
     while (1)
     {
-        MenuLoop();
+        ASM("hlt");
     }
-    return 0;
+
+    return Status;
 }

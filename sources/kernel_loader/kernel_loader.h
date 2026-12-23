@@ -17,14 +17,14 @@
  * along with BontaOS.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-#ifndef _MENU_H_
-#define _MENU_H_
+#ifndef _KERNEL_LOADER_H_
+#define _KERNEL_LOADER_H_
 
 #include "efi_types.h"
 #include "efi_system_table.h"
 
-VOID MenuInit(EFI_SYSTEM_TABLE* SystemTable, EFI_HANDLE ImageHandle);
+EFI_STATUS EFI_API KernelLoaderInit(EFI_SYSTEM_TABLE *SystemTable, EFI_HANDLE ImageHandle);
 
-VOID MenuLoop(VOID);
+EFI_STATUS EFI_API KernelLoaderLoadKernel(VOID);
 
-#endif /* _MENU_H_ */
+#endif /* _KERNEL_LOADER_H_ */

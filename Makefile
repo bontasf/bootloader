@@ -28,7 +28,7 @@ INCLUDE_DIRS = -Isources/efi \
 			   -Isources/acpi2 \
 			   -Isources/hii_loader \
 			   -Isources/log \
-			   -Isources/menu \
+			   -Isources/kernel_loader \
 			   -Isources/kernel_arguments \
 			   -I../platform \
 			   -I../utils \
@@ -36,7 +36,7 @@ INCLUDE_DIRS = -Isources/efi \
 
 SOURCES = sources/main.c \
 		  sources/log/log.c \
-		  sources/menu/menu.c \
+		  sources/kernel_loader/kernel_loader.c \
 		  sources/video_adapter/video_adapter.c \
 		  sources/acpi2/acpi2.c \
 		  sources/hii_loader/hii_loader.c \
